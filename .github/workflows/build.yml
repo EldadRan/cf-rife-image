@@ -1,4 +1,4 @@
-# Build and publish the CF upscale worker to GHCR.
+# Build and publish one CF RIFE worker image to GHCR -- called by a publish-<base> workflow.
 #
 # **The toolchain gates the publish**, so a bad ffmpeg pin ships nothing and a pull request never
 # publishes. CI publishes; the endpoint is pinned to a sha; that sha is the only link between
@@ -9,46 +9,26 @@
 # locally before a dispatch is ordered — its green run is quoted in the dispatch order, which
 # makes it evidence rather than a claim. What CI keeps is the half of the old gate that needs no
 # test tree: the pinned ffmpeg and the capabilities the encode path depends on.
-name: cf-rife-image
+#
+# **One image per base, one workflow per image.** `publish-runpod.yml` publishes `cf-rife-image`
+# (the package the RunPod endpoint pins) and `publish-vast-mini.yml` publishes
+# `cf-rife-image-vast-mini`. Each caller holds its own concurrency group, so the two run in
+# parallel and never cancel each other. **The build logic stays here, in one file.**
+#
+# **No `concurrency` here, deliberately**: a group repeated in a called workflow with the same key
+# deadlocks against its caller.
+name: build (reusable)
 
 on:
-  # **No `push` trigger, deliberately.** Not every push is meant to be tested on CI and none of
-  # them is meant to produce an image: work lands in several commits and gets built once, when
-  # somebody decides it is ready. The suite runs on a laptop in seconds, which is where a push
-  # should be checked.
-  #
-  # It used to trigger on pushes touching `handler/**` or `tests/**` back when both lived here,
-  # and the `publish` job was
-  # already gated to `workflow_dispatch` — so those runs never built anything. They still did
-  # damage: a one-minute test run shares the concurrency group below with an in-flight publish and
-  # **cancelled it**. A stray commit killed a build that had been asked for on purpose, twice in
-  # one session.
-  pull_request:
-  # **One input, the base, because its arms are different images.** The old `variant` input chose
-  # between `full` and a weightless `routec` build that the excision made the same bytes, and was
-  # removed for it: a choice whose arms are identical should not be asked. `base` is not that.
-  workflow_dispatch:
-    # **Which base the image is built on, and each base publishes into its own package**, so a
-    # package never holds an image its name does not describe. `runpod` is the Dockerfile's
-    # no-argument build and keeps the package the RunPod endpoint pins; `vast-mini` publishes
-    # `cf-rife-image-vast-mini`. A choice rather than free text: the base tags live below.
+  # **No `push` trigger, deliberately.** Not every push is meant to produce an image: work lands
+  # in several commits and gets built once, when somebody decides it is ready. A push trigger once
+  # shared a concurrency group with an in-flight publish and **cancelled it**, twice in one session.
+  workflow_call:
     inputs:
       base:
-        description: "runpod (cf-rife-image) or vast-mini (cf-rife-image-vast-mini)"
-        type: choice
-        options: [runpod, vast-mini]
-        default: runpod
-
-# **One build per ref at a time, and the newest wins.** Two pushes in quick succession otherwise
-# run two publishes concurrently, racing to push the same `:latest` tag — the loser can land last
-# and leave `:latest` pointing at the older commit. It also doubles a ~40 minute build's cost for
-# a result nobody wants. Superseded runs are cancelled rather than left to finish.
-# **Keyed on the event as well as the ref**, so a test run and a publish are never in the same
-# group. Two publishes on one ref still supersede each other — which is what this is for, since
-# they race to push the same `:latest` tag — but nothing that does not publish can cancel one.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.base || 'runpod' }}
-  cancel-in-progress: true
+        description: "runpod or vast-mini -- the base tags are written in this file, not passed in"
+        type: string
+        required: true
 
 env:
   # Python 3.11 because that is what the base image ships. **It has exactly one consumer left:**
@@ -78,6 +58,9 @@ jobs:
   # worth knowing when reading what it does and does not check.
   toolchain-gate:
     runs-on: ubuntu-latest
+    # Read-only: a called job with no `permissions:` takes the caller's `packages: write`.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -160,6 +143,9 @@ jobs:
   # reports them; it runs no tests, and never usefully did.
   toolchain-drift:
     runs-on: ubuntu-latest
+    # Read-only: it runs an UNPINNED ffmpeg master, which must not hold a token that can push.
+    permissions:
+      contents: read
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
@@ -204,7 +190,7 @@ jobs:
     # So: `workflow_dispatch` from `main`, behind the toolchain gate, and a pull request still
     # never publishes. **The contract suite is green before a dispatch is ordered, not because
     # this workflow ran it** — it runs locally against the private repository's harness and its
-    # result is quoted in the order that asks for the build. Run it from the Actions tab, or `gh workflow run docker-publish.yml -R eldadran/cf-rife-image --ref main`.
+    # result is quoted in the order that asks for the build. Run it from the Actions tab, or `gh workflow run publish-runpod.yml -R eldadran/cf-rife-image --ref main` (or `publish-vast-mini.yml`).
     # **Nothing else produces an image**, so an endpoint cannot silently fall behind `main` —
     # it can only be pinned to a sha that somebody chose to build.
     # **Two conditions, and neither is the redundant one.** The ref refuses a `workflow_dispatch`
@@ -299,7 +285,7 @@ jobs:
       # the push with `repository name must be lowercase`.
       - name: Compute the image name
         env:
-          BASE_INPUT: ${{ inputs.base || 'runpod' }}
+          BASE_INPUT: ${{ inputs.base }}
         run: |
           set -euo pipefail
           # **The pair is written here, not passed in**: the RunPod base is read from the

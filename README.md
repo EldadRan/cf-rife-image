@@ -78,10 +78,14 @@ their time the master's upload did not hide.
 
 ## Building
 
-The workflow has **no `push` trigger, deliberately** — not every commit is meant to become an
-image. Builds are dispatched on purpose, from the Actions tab or with
-`gh workflow run docker-publish.yml -R <owner>/cf-rife-image --ref main`, and a pull request never
-publishes. **It takes no inputs**: there is one image, so there is nothing to choose.
+**One workflow per image, and both can run at once.** `publish-runpod.yml` publishes
+`cf-rife-image` on the RunPod base (the Dockerfile's no-argument build, the package the RunPod
+endpoint pins); `publish-vast-mini.yml` publishes `cf-rife-image-vast-mini` on Vast's `mini`
+PyTorch base. Both call `build.yml`, which holds the build logic and the base tags. There is **no
+`push` trigger, deliberately** — not every commit is meant to become an image. Builds are
+dispatched on purpose, from the Actions tab or with
+`gh workflow run publish-runpod.yml -R <owner>/cf-rife-image --ref main` (or `publish-vast-mini.yml`),
+and a pull request never publishes.
 
 `publish` is gated on `toolchain-gate` (`needs: toolchain-gate`), which installs the pinned ffmpeg
 and asserts that `libwebp`, `libx264` and `use_metadata_tags` are present before a build starts.

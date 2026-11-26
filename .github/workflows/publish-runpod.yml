@@ -1,0 +1,27 @@
+# Publish `ghcr.io/<owner>/cf-rife-image` -- the RIFE worker on the RunPod base.
+#
+# **One workflow per image**, so every row in the Actions list says which image it made. No inputs:
+# the base is written here and its tag in `build.yml`. **Its own concurrency group**, so this and
+# the other publish workflow run in parallel; two dispatches of THIS one on one ref still supersede,
+# since they race to push the same `:latest`.
+name: publish cf-rife-image
+run-name: publish cf-rife-image @ ${{ github.ref_name }} ${{ github.sha }}
+
+on:
+  # A pull request runs the toolchain gate only; `build.yml` publishes on a dispatch from `main`.
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      base: runpod
