@@ -24,11 +24,20 @@ on:
   # **cancelled it**. A stray commit killed a build that had been asked for on purpose, twice in
   # one session.
   pull_request:
-  # **No inputs, because there is one image.** `variant` chose between `full` and a weightless
-  # `routec` build, and the excision made those the same bytes under two names — the checkpoint it
-  # selected between does not exist in this repository. A choice whose arms are identical is a
-  # question nobody can answer wrongly and nobody should be asked.
+  # **One input, the base, because its arms are different images.** The old `variant` input chose
+  # between `full` and a weightless `routec` build that the excision made the same bytes, and was
+  # removed for it: a choice whose arms are identical should not be asked. `base` is not that.
   workflow_dispatch:
+    # **Which base the image is built on, and each base publishes into its own package**, so a
+    # package never holds an image its name does not describe. `runpod` is the Dockerfile's
+    # no-argument build and keeps the package the RunPod endpoint pins; `vast-mini` publishes
+    # `cf-rife-image-vast-mini`. A choice rather than free text: the base tags live below.
+    inputs:
+      base:
+        description: "runpod (cf-rife-image) or vast-mini (cf-rife-image-vast-mini)"
+        type: choice
+        options: [runpod, vast-mini]
+        default: runpod
 
 # **One build per ref at a time, and the newest wins.** Two pushes in quick succession otherwise
 # run two publishes concurrently, racing to push the same `:latest` tag — the loser can land last
@@ -38,7 +47,7 @@ on:
 # group. Two publishes on one ref still supersede each other — which is what this is for, since
 # they race to push the same `:latest` tag — but nothing that does not publish can cancel one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.base || 'runpod' }}
   cancel-in-progress: true
 
 env:
@@ -289,8 +298,26 @@ jobs:
       # name is folded rather than interpolated — otherwise the build runs and *then* fails on
       # the push with `repository name must be lowercase`.
       - name: Compute the image name
+        env:
+          BASE_INPUT: ${{ inputs.base || 'runpod' }}
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          set -euo pipefail
+          # **The pair is written here, not passed in**: the RunPod base is read from the
+          # Dockerfile's own default so the two cannot drift; the Vast tag is pinned and dated.
+          case "$BASE_INPUT" in
+            runpod)
+              IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+              BASE_IMAGE=$(sed -n 's/^ARG BASE_IMAGE=//p' handler/Dockerfile)
+              PYTHON_VENV= ;;
+            vast-mini)
+              IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}-vast-mini"
+              BASE_IMAGE=vastai/pytorch:2.8.0-cu128-cuda-12.9-mini-py311-2026-10-23
+              PYTHON_VENV=/venv/main ;;
+            *) echo "no such base: $BASE_INPUT" >&2; exit 1 ;;
+          esac
+          [ -n "$BASE_IMAGE" ] || { echo "could not read ARG BASE_IMAGE from handler/Dockerfile" >&2; exit 1; }
+          echo "BASE_IMAGE=$BASE_IMAGE" >> "$GITHUB_ENV"
+          echo "PYTHON_VENV=$PYTHON_VENV" >> "$GITHUB_ENV"
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
           # Stamped here rather than in the Dockerfile: a `date` inside a RUN would be a new
           # value on every layer rebuild and would invalidate everything below it.
@@ -339,6 +366,8 @@ jobs:
           # with the checkpoint. Docker only warns on a build-arg nothing consumes, which is why
           # this survived a green build — a warning is not a failure and nobody reads a green log.
           build-args: |
+            BASE_IMAGE=${{ env.BASE_IMAGE }}
+            PYTHON_VENV=${{ env.PYTHON_VENV }}
             IMAGE_REF=${{ env.IMAGE_REF }}
             BUILD_COMMIT=${{ github.sha }}
             BUILD_UTC=${{ env.BUILD_UTC }}

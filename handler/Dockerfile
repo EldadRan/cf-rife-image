@@ -19,7 +19,20 @@
 # *floor on the host driver*, so a newer CUDA admits fewer machines, not more. Measured when most
 # of the fleet refused to start the container while the sibling worker's `cuda12.4.1` build ran on
 # the same cards. The `NVIDIA_REQUIRE_CUDA` override below is what recovers the pool.
-FROM runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04
+#
+# **The base is a build argument, and its default is the RunPod base above, byte for byte**, so a
+# build with no arguments is the image the RunPod endpoint runs. The one other base is Vast's
+# `mini` PyTorch image (the same torch 2.8.0 / cu128 on a smaller Ubuntu 24.04 underneath),
+# pinned by the workflow to one dated tag and never `latest`. The `ARG` line is read by the
+# workflow, so keep it on one line.
+ARG BASE_IMAGE=runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04
+FROM ${BASE_IMAGE}
+
+# **Vast's `mini` images keep Python 3.11 and their torch in `/venv/main`, off `PATH`**, so
+# without this `python3` and `pip` below would be the Ubuntu interpreter, with no torch, and the
+# 3.11 assertion would fail. Empty by default, which leaves the RunPod build's `PATH` unchanged.
+ARG PYTHON_VENV=""
+ENV PATH=${PYTHON_VENV:+${PYTHON_VENV}/bin:}${PATH}
 
 # A pinned static ffmpeg, not the distribution's. Ubuntu 22.04 ships 4.4, this repo is developed
 # against 9.x, and the gap is not cosmetic: `-vsync` was removed in 9.x while `-fps_mode` arrived
